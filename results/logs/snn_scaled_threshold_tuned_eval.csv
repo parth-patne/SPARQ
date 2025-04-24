@@ -1,0 +1,2 @@
+model_name,accuracy,inference_time,num_steps,beta,input_gain,threshold_mode,weights_file,timestamp
+snn_scaled_threshold_tuned,0.1,0.0005751481056213379,20,0.97,1.5,scaled,results/alexnet_qcfs_final_norm_with_acts.pth,2025-04-16 01:14:52.922879

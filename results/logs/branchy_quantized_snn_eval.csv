@@ -1,0 +1,2 @@
+model_name,device,accuracy,energy,inference_time,power,ac_ops,operation_count,ann_mem_accesses,ann_theoretical_energy,projected_neuromorphic_energy,exit_0_count,exit_1_count,exit_2_count
+branchy_quantized_snn,cuda,0.5243,1.2244509,0.0352616,34.7247685867913,160236200,168635261,6.4005e-07,0.003,6.4005e-08,0,0,10000

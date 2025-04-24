@@ -1,0 +1,2 @@
+model_name,weights,thresholds,num_steps,beta,encode_gain,accuracy,inference_time,energy,power
+snn_qcfs,results/converted_snn_qcfs.pth,results/converted_snn_qcfs.pth,200,0.95,1.0,10.0,0.0056608312368392946,0.0,0.0

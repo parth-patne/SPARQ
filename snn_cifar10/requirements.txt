@@ -1,0 +1,6 @@
+torch>=1.10.0
+torchvision>=0.11.0
+snntorch>=0.4.0
+numpy
+pandas
+spikingjelly>=0.5.0

@@ -1,0 +1,2 @@
+model_name,accuracy,inference_time,num_steps,beta,beta_early,encode_gain,encode_method,avg_input_spike_rate,avg_hidden_spike_rate,avg_output_spike_rate,timestamp
+snn_improved_alexnet,0.1,0.0007962722539901733,20,0.95,0.5,0.8,balanced,0.0,0.09863810352981091,0.0,2025-04-16 00:59:16.517562

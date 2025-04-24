@@ -1,0 +1,2 @@
+model_name,accuracy,inference_time,num_steps,beta,encode_gain,timestamp
+snn_normalized_alexnet,0.1,0.0005718830585479737,20,0.95,1.0,2025-04-17 01:05:54.715887
