@@ -180,7 +180,7 @@ def get_device():
     
     return device
 
-def evaluate_model(model, model_name, test_loader, device, hardware_profile=None, force_exit_path=None):
+def evaluate_model(model, model_name, test_loader, device, hardware_profile=None, force_exit_path=None, time_steps_from_args=None):
     import numpy as np # Ensure numpy is available in this scope
     import pandas as pd # <--- ADDING EXPLICIT IMPORT HERE
     # Import the centralized calculation function and constants
@@ -220,6 +220,14 @@ def evaluate_model(model, model_name, test_loader, device, hardware_profile=None
     ac_ops = 0 # Explicitly 0 for models evaluated here
     snn_mem_accesses = 0.0 # Explicitly 0 for models evaluated here
     time_steps_eval = np.nan # No time steps for ANNs
+
+    if time_steps_from_args is not None:
+        time_steps_eval = time_steps_from_args
+        print(f"[Eval] Using time_steps from args: {time_steps_eval}")
+    elif "snn" in model_name.lower(): # Fallback for SNNs if not passed directly
+        time_steps_eval = getattr(model, 'time_window', config.get('num_steps', 25)) # Default SNN steps
+        print(f"[Eval] Using model's time_window or config num_steps for SNN: {time_steps_eval}")
+
 
     try:
         print(f"[Eval] Counting MACs for {model_name}...")
@@ -345,7 +353,8 @@ def evaluate_model(model, model_name, test_loader, device, hardware_profile=None
         try:
             spike_count = count_ac_operations(model, dummy_sample, time_steps=1)[1]  # [1] is spike_count
             # For quantized SNNs, scale by typical number of time steps if known, or leave as is
-            projected_inference_time = spike_count * 1e-6 if isinstance(spike_count, (int, float)) else 'N/A'
+            # Use time_steps_eval here, which should be correctly set from args or model/config
+            projected_inference_time = spike_count * 1e-6 * time_steps_eval if isinstance(spike_count, (int, float)) and pd.notna(time_steps_eval) else 'N/A'
         except Exception as e:
             spike_count = 'N/A'
             projected_inference_time = 'N/A'
@@ -852,6 +861,7 @@ def evaluate_model(model, model_name, test_loader, device, hardware_profile=None
     # --- MODIFICATION FOR BRANCHY_QUANTIZED_SNN AVG MACS ---
     avg_macs_to_log = mac_count # Default to full mac_count
     avg_ac_ops_to_log = np.nan # Initialize for BQSNN AC ops
+    avg_inference_time_per_step_ms = np.nan # Initialize per-step time
 
     if "branchy_quantized_snn" in model_name and exit_counts:
         print("[INFO] Calculating per-exit MACs for BranchyQuantizedSNN...")
@@ -907,7 +917,9 @@ def evaluate_model(model, model_name, test_loader, device, hardware_profile=None
             avg_macs_to_log = mac_count # Fallback to full initial mac_count 
     
         # --- START: Calculate Average AC Ops for BranchyQuantizedSNN ---
-        time_steps_for_ac = getattr(model, 'time_window', config.get('num_steps', 25))
+        time_steps_for_ac = getattr(model, 'time_window', time_steps_eval if pd.notna(time_steps_eval) else config.get('num_steps', 25))
+        print(f"[Eval BQSNN] Using time_steps_for_ac: {time_steps_for_ac} (derived from args or model/config)")
+
 
         # Check if model has the expected snn.Leaky layers
         has_lif_layers_for_ac_calc = (
@@ -1168,11 +1180,11 @@ def evaluate_model(model, model_name, test_loader, device, hardware_profile=None
             try:
                 # Assuming a simple SNN where full model AC ops are relevant
                 snn_dummy_input = torch.randn(*config['input_size'], device=op_count_device)
-                time_steps = getattr(model, 'time_window', config.get('num_steps', 25))
-                calculated_ac_ops, _ = count_ac_operations(model, snn_dummy_input, time_steps=time_steps)
+                # Use time_steps_eval which comes from args or model/config
+                calculated_ac_ops, _ = count_ac_operations(model, snn_dummy_input, time_steps=time_steps_eval)
                 if pd.notna(calculated_ac_ops):
                     ac_ops_to_log_final = calculated_ac_ops
-                    print(f"  Calculated AC ops for generic SNN {model_name}: {ac_ops_to_log_final}")
+                    print(f"  Calculated AC ops for generic SNN {model_name} (T={time_steps_eval}): {ac_ops_to_log_final}")
             except Exception as e_gen_snn_ac:
                 print(f"  Could not calculate AC ops for generic SNN {model_name}: {e_gen_snn_ac}")
                 ac_ops_to_log_final = np.nan
@@ -1227,6 +1239,8 @@ def evaluate_model(model, model_name, test_loader, device, hardware_profile=None
         ("ann_mem_accesses", ann_mem_access_final if "branchy_quantized_snn" in model_name else ann_mem_bytes if not model_name.startswith("snn_") else np.nan), # Bytes
         ("ann_theoretical_energy", ann_theoretical_energy_val), # Joules, MAC-based
         # SNN specific
+        ("time_steps_configured", time_steps_eval if "snn" in model_name.lower() else np.nan), # Log the T used
+        ("avg_inference_time_per_step_ms", avg_inference_time_per_step_ms if "snn" in model_name.lower() else np.nan), # Log per-step time for SNNs
         ("ac_ops", ac_ops_to_log_final), # Avg ACs for BQSNN, or total for other SNNs
         ("spike_count", spike_count_val), # Still NaN, count_ac_operations returns it but we are not storing it per exit path yet
         ("snn_mem_accesses", snn_mem_accesses_val), # Bytes, mock for BQSNN, calculated for other SNNs
@@ -1293,7 +1307,7 @@ def calibrate_exit_times(model, device, loader, n_batches=5):
         count += 1
     return t1_tot / count, t2_tot / count, t3_tot / count
 
-def load_model(model_name, model_path, device):
+def load_model(model_name, model_path, device, time_steps_from_args=None):
     """
     Load a model from a checkpoint file.
     Handles INT8 quantized model loading robustly.
@@ -1307,12 +1321,24 @@ def load_model(model_name, model_path, device):
     # INT8 quantized model loading (force CPU)
     if model_name == "branchy_quantized_snn" or (model_path and model_path.endswith('_int8.pth')):
         print(f"[INFO] Loading INT8 quantized model from {model_path} on CPU...")
-        model_obj = torch.load(model_path, map_location=device)
+        # Ensure device is CPU for INT8 model object loading if it's a full object
+        load_location = torch.device('cpu') if model_path.endswith('_int8.pth') else device
+        
+        # If time_steps_from_args is provided, it should ideally be used during model construction
+        # if we are reconstructing the model from a state_dict.
+        # If loading a full model object, its internal time_window should be what it was saved with,
+        # but we might want to override or at least be aware.
+        
+        model_obj = torch.load(model_path, map_location=load_location)
+
         if isinstance(model_obj, (dict, OrderedDict)):
-            # If state_dict, must reconstruct model (for legacy support)
+            # If state_dict, must reconstruct model
             if model_name == "branchy_quantized_snn":
                 from models.branchy_quantized_snn import BranchyQuantizedSNN
-                model = BranchyQuantizedSNN()
+                # Use time_steps_from_args if available, otherwise model's default or config
+                effective_time_steps = time_steps_from_args if time_steps_from_args is not None else config.get('num_steps', 25)
+                print(f"[Load BQSNN from state_dict] Using time_window: {effective_time_steps}")
+                model = BranchyQuantizedSNN(time_window=effective_time_steps) # Pass time_steps here
                 # --- FUSE BN LAYERS BEFORE LOADING STATE_DICT ---
                 try:
                     model.fuse_bn()
@@ -1382,7 +1408,9 @@ def load_model(model_name, model_path, device):
         from torch.ao.quantization import get_default_qat_qconfig, prepare_qat
 
         # Initialize QAT-ready model with fake-quant stubs
-        model = BranchyQuantizedSNN(num_classes=config['num_classes'], time_window=config.get('num_steps', 25), beta=config.get('beta', 0.9))
+        effective_time_steps = time_steps_from_args if time_steps_from_args is not None else config.get('num_steps', 25)
+        print(f"[Load QAT BQSNN] Using time_window: {effective_time_steps}")
+        model = BranchyQuantizedSNN(num_classes=config['num_classes'], time_window=effective_time_steps, beta=config.get('beta', 0.9))
         qconfig = get_default_qat_qconfig('fbgemm')
         model.qconfig = qconfig
         model.eval()  # Ensure eval mode before fusion
@@ -1445,7 +1473,9 @@ def load_model(model_name, model_path, device):
     elif model_name == "branchy_quantized_snn":
         # Load FP32 RL model checkpoint
         from models.branchy_quantized_snn import BranchyQuantizedSNN
-        model = BranchyQuantizedSNN(num_classes=config['num_classes'], time_window=config.get('num_steps'), beta=config.get('beta')).to(device)
+        effective_time_steps = time_steps_from_args if time_steps_from_args is not None else config.get('num_steps', 25)
+        print(f"[Load FP32 BQSNN] Using time_window: {effective_time_steps}")
+        model = BranchyQuantizedSNN(num_classes=config['num_classes'], time_window=effective_time_steps, beta=config.get('beta')).to(device)
         state_dict = torch.load(model_path, map_location=device)
         model.load_state_dict(state_dict, strict=False)
         print(f"[INFO] Loaded FP32 BranchyQuantizedSNN from {model_path}")
@@ -1828,6 +1858,7 @@ def main():
     parser.add_argument("--hardware_profile", type=str, default=None, help="Hardware profile for energy scaling (e.g. nvidia_a100, loihi, cpu)")
     # Add the verify_quant argument parsing if it was removed previously
     parser.add_argument('--verify_quant', action='store_true', help='Verify quantization after loading model')
+    parser.add_argument('--time_steps', type=int, default=None, help='Number of time steps for SNN evaluation (overrides model/config defaults if set)')
     args = parser.parse_args()
 
     # Set device from argument
@@ -1868,7 +1899,7 @@ def main():
                 continue
 
             # --- Load Model ---
-            model = load_model(model_name, specific_model_path, device)
+            model = load_model(model_name, specific_model_path, device, time_steps_from_args=args.time_steps)
 
             # --- Calibrate Temperatures (if applicable) ---
             if "branchy_quantized_snn" in model_name:
@@ -1910,7 +1941,7 @@ def main():
                 eval_dev = torch.device('cpu')
                 print(f"[INFO] Forcing INT8 evaluation on CPU for {model_name}.")
 
-            evaluate_model(model, model_name, test_loader, eval_dev, hardware_profile=args.hardware_profile)
+            evaluate_model(model, model_name, test_loader, eval_dev, hardware_profile=args.hardware_profile, time_steps_from_args=args.time_steps)
             print(f"--- Finished evaluating {model_name} ---\n")
 
     else: # Single model evaluation path (RESTRUCTURED)
@@ -1939,7 +1970,8 @@ def main():
 
         # --- 1. Load Model ---
         print(f"--- Evaluating Single Model: {args.model} ---")
-        model = load_model(args.model, specific_model_path, device)
+        # Pass args.time_steps to load_model
+        model = load_model(args.model, specific_model_path, device, time_steps_from_args=args.time_steps)
 
         # --- Optional: Early Quantization Check ---
         is_int8_model = specific_model_path and specific_model_path.endswith('_int8.pth')
@@ -2095,7 +2127,8 @@ def main():
             dynamic_model_name_for_log = f"{args.model}_dynamic_rl_eval"
             evaluate_model(model, dynamic_model_name_for_log, test_loader, eval_dev,
                            hardware_profile=args.hardware_profile,
-                           force_exit_path=None) # force_exit_path=None for dynamic RL behavior
+                           force_exit_path=None, # force_exit_path=None for dynamic RL behavior
+                           time_steps_from_args=args.time_steps) 
             print(f"--- Finished DYNAMIC Evaluation for {args.model} (Logged as: {dynamic_model_name_for_log}) ---")
             # --- END ADDED DYNAMIC EVALUATION RUN ---
 
@@ -2128,13 +2161,14 @@ def main():
                 
                 evaluate_model(model, model_name_for_log, test_loader, eval_dev, 
                                hardware_profile=args.hardware_profile,
-                               force_exit_path=forced_path_idx)
+                               force_exit_path=forced_path_idx,
+                               time_steps_from_args=args.time_steps)
                 print(f"  --- Finished evaluating with force_exit_path = {forced_path_idx} ---")
             print(f"--- Finished All Forced Exit Path Evaluations for {args.model} ---")
         else:
             # Original single evaluation call for other models
             print(f"--- Starting Final Evaluation for {args.model} ---")
-            evaluate_model(model, args.model, test_loader, eval_dev, hardware_profile=args.hardware_profile)
+            evaluate_model(model, args.model, test_loader, eval_dev, hardware_profile=args.hardware_profile, time_steps_from_args=args.time_steps)
             print(f"--- Finished Final Evaluation for {args.model} ---")
 
         # --- Optional: Post-final-evaluation Verification ---

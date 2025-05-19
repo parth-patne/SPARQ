@@ -13,6 +13,7 @@ import pandas as pd
 import os
 from datetime import datetime
 import numpy as np # Add missing import
+import argparse # Added: For command-line arguments
 from utils import (
     count_ac_operations, 
     count_memory_access, 
@@ -21,10 +22,10 @@ from utils import (
 )
 
 # --- Configuration ---
-batch_size = 128
+# batch_size = 128 # Moved to argparse
 # Ensure time_steps is defined, as it's crucial for SNNs
-DEFAULT_TIME_STEPS = 4 # Default if not specified elsewhere or easily inferred
-time_steps = DEFAULT_TIME_STEPS 
+# DEFAULT_TIME_STEPS = 4 # Moved to argparse
+# time_steps = DEFAULT_TIME_STEPS # Will be set by argparse
 model_path = 'quantized_snn_alexnet_qat.pth'
 # For now, we'll hardcode the model name. You'll change this when evaluating different models.
 current_model_name = "Quantized SNN AlexNet (QSNN)" 
@@ -53,6 +54,19 @@ except ImportError:
 # --- Ensure results directory exists ---
 os.makedirs(os.path.dirname(csv_results_path), exist_ok=True)
 
+# --- Argument Parser ---
+parser = argparse.ArgumentParser(description="Evaluate Quantized SNN AlexNet")
+parser.add_argument('--model_path', type=str, default='quantized_snn_alexnet_qat.pth', help='Path to the quantized SNN model state_dict')
+parser.add_argument('--time_steps', type=int, default=4, help='Number of time steps for SNN evaluation')
+parser.add_argument('--batch_size', type=int, default=128, help='Batch size for evaluation')
+args = parser.parse_args()
+
+# Update configuration from args
+model_path = args.model_path
+time_steps = args.time_steps
+batch_size = args.batch_size
+# csv_results_path will use the default for now, but could be an arg
+
 # --- Data ---
 transform = transforms.Compose([
     transforms.ToTensor(),
@@ -64,11 +78,11 @@ test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False, num
 
 # --- Model Instantiation and Preparation ---
 num_classes = 10
-beta = 0.95
-thresholds = None
-time_steps_param = time_steps 
+beta = 0.95 # Assuming this is a fixed hyperparameter for this model type
+thresholds = None # Assuming no specific thresholds are loaded/set here
+time_steps_param = time_steps # Use time_steps from args
 
-print(f"Instantiating base model structure: {current_model_name}")
+print(f"Instantiating base model structure: {current_model_name} with T={time_steps_param}")
 model = QuantizedSNNAlexNet(num_classes=num_classes, beta=beta, thresholds=thresholds, time_steps=time_steps_param)
 model.to(device)
 
@@ -138,10 +152,17 @@ eval_duration_seconds = (eval_end_time - eval_start_time).total_seconds()
 accuracy = 0.0
 if total > 0:
     accuracy = 100. * correct / total
-    print(f"Quantized SNN AlexNet Test Accuracy ({device}): {accuracy:.2f}% ({correct}/{total})")
+    avg_inference_time_total = eval_duration_seconds / total
+    avg_inference_time_per_step = avg_inference_time_total / time_steps if time_steps > 0 else 0
+
+    print(f"Quantized SNN AlexNet Test Accuracy ({device}, T={time_steps}): {accuracy:.2f}% ({correct}/{total})")
     print(f"Evaluation took {eval_duration_seconds:.2f} seconds.")
+    print(f"Average total inference time per sample: {avg_inference_time_total*1000:.3f} ms")
+    print(f"Average inference time per step: {avg_inference_time_per_step*1000:.3f} ms/step")
 else:
     print("No samples were processed correctly. Accuracy cannot be calculated.")
+    avg_inference_time_total = 0
+    avg_inference_time_per_step = 0
 
 print("Evaluation finished.")
 
@@ -253,7 +274,8 @@ results_data = {
     "total_correct": correct,
     "total_samples": total,
     "eval_duration_seconds": eval_duration_seconds,
-    "inference_time_per_sample": eval_duration_seconds / total if total > 0 else 0,
+    "inference_time_per_sample": avg_inference_time_total, # Use calculated total time
+    "inference_time_per_step_ms": avg_inference_time_per_step * 1000 if time_steps > 0 else 0, # Added
     # New detailed metrics
     "mac_operations": mac_ops_final,
     "ac_operations": ac_ops_final,
@@ -278,7 +300,15 @@ else:
 for col in results_data.keys():
     if col not in df_combined.columns:
         df_combined[col] = np.nan # Add column if it's missing from existing file
-        df_combined.iloc[-1, df_combined.columns.get_loc(col)] = results_data[col] # Set for the new row
+        # Ensure the new data is placed in the last row for the new column
+        if df_combined.index.size > 0: # Check if DataFrame is not empty
+             df_combined.iloc[-1, df_combined.columns.get_loc(col)] = results_data[col]
 
 df_combined.to_csv(csv_results_path, index=False)
 print(f"Appended results to {csv_results_path}")
+
+# Added main guard for direct execution
+if __name__ == '__main__':
+    # This script is typically run directly, so the argument parsing and main logic execute.
+    # No explicit main() function needed unless preferred for structure.
+    pass
