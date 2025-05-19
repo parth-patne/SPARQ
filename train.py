@@ -89,142 +89,161 @@ def get_model(model_name, num_classes, **kwargs):
     
     return device
 
-# Add lr parameter to the function signature
-def train_branchy_quantized_snn(model, train_loader, val_loader, device, lr, num_epochs=100, save_path=None, qat=False, rl_agent=None):
+def get_qconfig(current_step, total_steps):
+    # Example: just use default QAT config, but can be made progressive
+    return torch.quantization.get_default_qat_qconfig('fbgemm')
+
+def train_branchy_quantized_snn(model, train_loader, val_loader, device, lr, num_epochs=100, save_path=None, qat=False, rl_agent=None, agent_output=None):
+    print("[DEBUG] Entered train_branchy_quantized_snn function.")
     import torch.ao.quantization as quantization
     criterion = nn.CrossEntropyLoss(label_smoothing=0.1)
     optimizer = optim.Adam(model.parameters(), lr=lr, weight_decay=config["weight_decay"])
     scheduler = CosineAnnealingLR(optimizer, T_max=num_epochs)
-    if qat:
-        # Configure per-channel weight QAT and per-tensor activation observers
-        from torch.ao.quantization import QConfig, MinMaxObserver, PerChannelMinMaxObserver
-        model.qconfig = QConfig(
-            activation=MinMaxObserver.with_args(dtype=torch.quint8, qscheme=torch.per_tensor_affine),
-            weight=PerChannelMinMaxObserver.with_args(dtype=torch.qint8, qscheme=torch.per_channel_symmetric),
-        )
-        import snntorch as snn
-        from models.branchy_quantized_snn import ExitClassifier
-        # Exclude SNN neurons, exit heads, and BatchNorm from quantization
-        for name, module in model.named_modules():
-            if isinstance(module, snn.Leaky) or isinstance(module, ExitClassifier) or isinstance(module, nn.BatchNorm2d):
-                module.qconfig = None
-                print(f"Excluded {name} from quantization")
-        # Prepare QAT in CPU for quantization modules
-        model.to('cpu')
-        quantization.prepare_qat(model, inplace=True)
-        # After QAT prep, enforce stable thresholds on SNN neurons
-        for name, module in model.named_modules():
-            if isinstance(module, snn.Leaky):
-                # Set threshold buffer without breaking buffer type
-                module.threshold.data.fill_(0.75)
-                print(f"Set {name} threshold to 0.75")
-        # Move model back to training device
-        model.to(device)
-        print("Model prepared for QAT (FakeQuant modules inserted) and moved to device.")
-    best_val_acc = 0.0
-    patience_counter = 0
+    print("[DEBUG] Preparation complete. About to enter main training loop...")
     for epoch in range(num_epochs):
+        print(f"[DEBUG] >>> Starting Epoch {epoch+1}/{num_epochs} <<<")
         model.train()
         running_loss = 0.0
         correct = 0
         total = 0
-        for images, labels in train_loader:
+        train_bar = tqdm(train_loader, desc=f"Epoch {epoch+1}/{num_epochs}")
+        batch_idx = 0
+        for images, labels in train_bar:
+            print(f"[DEBUG] Epoch {epoch+1} Batch {batch_idx+1} start.")
             images, labels = images.to(device), labels.to(device)
-            # RL update on real images before training
-            if rl_agent is not None:
-                model.eval()
-                with torch.no_grad():
-                    result_rl = model(images)
-                    exit_outputs_rl, final_output_rl = result_rl if isinstance(result_rl, tuple) else (result_rl, None)
-                    for i in range(labels.size(0)):
-                        # Stage 1: exit1
-                        out1 = exit_outputs_rl[0][i]
-                        conf1 = F.softmax(out1, dim=0).max()
-                        state1 = rl_agent.get_state(0, conf1.item())
-                        action1 = rl_agent.select_action(state1)
-                        if action1 == 0:
-                            pred1 = out1.argmax().item()
-                            reward1 = 1 if pred1 == labels[i].item() else -1
-                            rl_agent.update(state1, action1, reward1, done=True)
-                        else:
-                            # Stage 2: exit2
-                            out2 = exit_outputs_rl[1][i]
-                            conf2 = F.softmax(out2, dim=0).max()
-                            state2 = rl_agent.get_state(1, conf2.item())
-                            rl_agent.update(state1, action1, 0, next_state=state2)
-                            action2 = rl_agent.select_action(state2)
-                            if action2 == 0:
-                                pred2 = out2.argmax().item()
-                                reward2 = 1 if pred2 == labels[i].item() else -1
-                                rl_agent.update(state2, action2, reward2, done=True)
-                            else:
-                                outf = final_output_rl[i]
-                                predf = outf.argmax().item()
-                                rewardf = 1 if predf == labels[i].item() else -1
-                                rl_agent.update(state2, action2, rewardf, done=True)
-                model.train()
             optimizer.zero_grad()
-            # MixUp augmentation
-            mixed_images, labels_a, labels_b, lam = mixup_data(images, labels, alpha=config.get('mixup_alpha', 0.4))
-            result = model(mixed_images)
+            result = model(images)
             if isinstance(result, tuple):
-                exit_outputs, final_output = result
+                # CORRECTED: Handle 3-tuple or 2-tuple output
+                if len(result) == 3:
+                    exit_outputs, final_output, _ = result  # ignore exit_points
+                elif len(result) == 2:
+                    exit_outputs, final_output = result
+                else:
+                    raise ValueError(f"Model output tuple has unexpected length: {len(result)}. Expected 2 or 3.")
                 outputs = exit_outputs + [final_output]
             else:
                 outputs = result
-            exit_loss_weights = model.exit_loss_weights if hasattr(model, 'exit_loss_weights') else [1.0/len(outputs)] * len(outputs)
-            # Compute MixUp loss across exits
-            loss = mixup_criterion(criterion, outputs, labels_a, labels_b, lam, exit_loss_weights)
+                if not isinstance(outputs, list):
+                    outputs = [outputs]
+            # loss = criterion(outputs[-1], labels) # OLD: Only final exit
+            
+            # NEW: Weighted loss for all exits (example weights)
+            # loss_weights = [0.3, 0.3, 1.0] # Original example weights
+            loss_weights = [1.0, 1.0, 1.0] # New weights: Equal contribution
+            if len(outputs) == len(loss_weights):
+                 individual_losses = [criterion(output, labels) for output in outputs]
+            loss = sum(w * l for w, l in zip(loss_weights, individual_losses))
             loss.backward()
-            # Clip gradients to stabilize QAT training
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
-            running_loss += loss.item() * images.size(0)
-            _, predicted = torch.max(outputs[-1], 1)
-            correct += (predicted == labels).sum().item()
+            running_loss += loss.item()
+            _, predicted = torch.max(outputs[-1].data, 1)
             total += labels.size(0)
-        train_acc = correct / total
-        print(f"Epoch {epoch+1}/{num_epochs} | Train Loss: {running_loss/total:.4f} | Train Acc: {train_acc:.4f}")
+            correct += (predicted == labels).sum().item()
+            train_bar.set_postfix({
+                'loss': running_loss / (train_bar.n + 1),
+                'acc': 100. * correct / total
+            })
+            print(f"[DEBUG] Epoch {epoch+1} Batch {batch_idx+1} end.")
+            batch_idx += 1
+        print(f"[DEBUG] Epoch {epoch+1} finished. Train Loss: {running_loss/total:.4f} | Train Acc: {100. * correct / total:.2f}%")
+    print("[DEBUG] Training loop finished. About to start post-QAT processing (if any).")
     if save_path:
-        # Save trained (FP32-QAT) model
-        torch.save(model.state_dict(), save_path)
-        print(f"Model saved to {save_path}")
+        print(f"[DEBUG] Saving state_dict to {save_path}...")
+        try:
+            torch.save(model.state_dict(), save_path)
+            print(f"[DEBUG] State_dict saved successfully to {save_path}")
+        except Exception as e_save_sd:
+            print(f"[ERROR] FAILED to save state_dict: {e_save_sd}")
         if qat:
-            # Recalibrate early-exit thresholds on fake-quant model
-            from data_loader import get_calibration_loader
-            calib_loader = get_calibration_loader(num_batches=50)
-            model = recalibrate_thresholds(model, calib_loader, device, num_batches=50)
-            # Save recalibrated thresholds for inspection
-            print(f"Saved recalibrated thresholds: {model.confidence_thresholds}")
-            # Calibrate QAT observers on CPU before final conversion
+            print("[DEBUG] Starting Post-QAT specific processing...")
+            # 1. Recalibrate RL thresholds on fake-quant model (if using RL)
+            if rl_agent is not None:
+                from data_loader import get_calibration_loader
+                print("[QAT] Recalibrating RL thresholds on fake-quant model...")
+                calib_loader_rl = get_calibration_loader(num_batches=50)
+                model = recalibrate_thresholds(model, calib_loader_rl, device, num_batches=50)
+                print(f"[QAT] RL thresholds after recalibration (pre-quant): {model.confidence_thresholds}")
+                if hasattr(model, 'confidence_thresholds'):
+                    print(f"[INFO] Assigning calibrated thresholds {model.confidence_thresholds} to rl_agent object.")
+                    rl_agent.confidence_thresholds = model.confidence_thresholds
+                else:
+                    print("[WARN] Model does not have confidence_thresholds after recalibration. Agent thresholds not set.")
+            # 2. Calibrate QAT observers on CPU before final conversion
             from data_loader import get_calibration_loader
             obs_loader = get_calibration_loader(num_batches=200)
-            print("Calibrating QAT observers for INT8 conversion...")
-            model.eval()
-            with torch.no_grad():
-                for images, _ in obs_loader:
-                    model(images.to(torch.device('cpu')))
-            # Convert to INT8 after recalibration and observer calibration
+            print("[QAT] Calibrating QAT observers for INT8 conversion (on CPU)...")
             model.eval()
             model.to(torch.device('cpu'))
-            # Ensure all ExitClassifier heads remain FP32 (not quantized)
+            with torch.no_grad():
+                for images, _ in tqdm(obs_loader, desc="Observer Calibration"):
+                    model(images.to(torch.device('cpu')))
+            print("[QAT] Observer calibration complete.")
+            # 3. Ensure FP32 Exits
+            print("[QAT] Ensuring ExitClassifier heads remain FP32...")
             from models.branchy_quantized_snn import ExitClassifier
+            # Exclude local import of torch.nn as nn
             for name, module in model.named_modules():
                 if isinstance(module, ExitClassifier):
-                    # Replace with fresh nn.Linear to guarantee FP32 (not quantized)
-                    in_features = module.fc.in_features
-                    out_features = module.fc.out_features
-                    bias = module.fc.bias is not None
-                    module.fc = nn.Linear(in_features, out_features, bias=bias)
-
-            quantization.convert(model, inplace=True)
-            quantized_model = model
-            # Validate quantization
-            verify_quantization(quantized_model)
-            # Save INT8 state_dict
-            int8_state_dict_path = save_path.replace('.pth', '_int8.pth')
-            torch.save(quantized_model.state_dict(), int8_state_dict_path)
-            print(f"Quantized INT8 state_dict saved to {int8_state_dict_path}")
+                    try:
+                        in_features = module.fc.in_features
+                        out_features = module.fc.out_features
+                        bias = module.fc.bias is not None
+                        new_fc = nn.Linear(in_features, out_features, bias=bias)
+                        if module.fc.weight is not None:
+                            new_fc.weight.data.copy_(module.fc.weight.data)
+                        if module.fc.bias is not None:
+                            new_fc.bias.data.copy_(module.fc.bias.data)
+                        module.fc = new_fc.to(torch.float32)
+                        module.fc.qconfig = None
+                        print(f"  Replaced and ensured FP32 for {name}.fc")
+                    except Exception as e:
+                        print(f"  [ERROR] Failed to replace/ensure FP32 for {name}.fc: {e}")
+            # 4. Convert to INT8
+            print("[QAT] Converting model to INT8...")
+            try:
+                model.eval()
+                model.to(torch.device('cpu'))
+                model_int8 = torch.quantization.convert(model, inplace=False)
+                print("[QAT] Model converted successfully to INT8.")
+            except Exception as e:
+                print(f"[ERROR] Failed during torch.quantization.convert: {e}")
+                raise e
+            # 5. Save full quantized model object
+            full_quantized_model_path = 'results/branchy_quantized_snn_qat_int8.pth'
+            if hasattr(model_int8, 'confidence_thresholds'):
+                print(f"[INT8 Export] Final RL thresholds in quantized model: {model_int8.confidence_thresholds}")
+            print(f"[QAT] Attempting to save full INT8 model object to: {full_quantized_model_path}")
+            try:
+                torch.save(model_int8, full_quantized_model_path)
+                print(f"[SUCCESS] Full quantized model saved successfully to {full_quantized_model_path}")
+            except Exception as e:
+                print(f"[ERROR] Failed to save the full quantized model object: {e}")
+                state_dict_path = 'results/branchy_quantized_snn_qat_int8_state_dict.pth'
+                try:
+                    torch.save(model_int8.state_dict(), state_dict_path)
+                    print(f"[Fallback] Saved quantized model state_dict instead to {state_dict_path}")
+                except Exception as e_sd:
+                    print(f"[ERROR] Also failed to save state_dict: {e_sd}")
+            print("--- Finished Post-QAT Processing ---")
+        else:
+            print("[DEBUG] Skipping Post-QAT specific processing (qat=False).")
+    else:
+        print("[DEBUG] No save_path provided, skipping model saving.")
+    if rl_agent is not None:
+        print("[DEBUG] RL agent calibration and saving complete.")
+        if agent_output is not None:
+            agent_path = agent_output
+        else:
+            agent_path = save_path.replace('.pth', '_agent.pkl') if save_path else 'rl_agent_qat.pkl'
+        import pickle
+        with open(agent_path, 'wb') as f:
+            pickle.dump(rl_agent, f)
+        print(f"RL agent saved as a full object to {agent_path}")
+        thresholds = rl_agent.get_confidence_thresholds()
+        model.confidence_thresholds = thresholds
+        print(f"Learned confidence thresholds: {thresholds}")
+    print("[DEBUG] === EXITING train_branchy_quantized_snn function ===")
 
 def train_standard_alexnet(model, train_loader, val_loader, device, lr, num_epochs=100, save_path=None):
     """Train standard AlexNet or QCFS model."""
@@ -423,12 +442,16 @@ def train_branchy_alexnet(model, train_loader, val_loader, device, num_epochs=10
     return best_val_acc
 
 def main():
+    # Enable anomaly detection for debugging inplace operation errors
+    import torch
+    torch.autograd.set_detect_anomaly(True)
     parser = argparse.ArgumentParser(description="Train AlexNet models")
     parser.add_argument("--model", type=str, default="standard_alexnet",
                         choices=["standard_alexnet", "branchy_alexnet", "alexnet_qcfs", "quantized_dynamic_snn", "branchy_quantized_snn"],
                         help="Model to train")
     parser.add_argument("--epochs", type=int, default=config["num_epochs"],
                         help="Number of training epochs")
+    parser.add_argument("--mixup_alpha", type=float, default=0.4, help="Alpha value for MixUp augmentation")
     parser.add_argument("--batch_size", type=int, default=config["batch_size"],
                         help="Batch size for training")
     # Add learning rate argument
@@ -436,9 +459,21 @@ def main():
                         help="Learning rate for optimizer")
     parser.add_argument("--output_model", type=str, default=None,
                         help="Path to save the trained model")
+    parser.add_argument("--qat", action='store_true', help="Enable Quantization-Aware Training for branchy_quantized_snn")
     parser.add_argument("--use_rl", action='store_true', help='Enable RL early-exit training for branchy_quantized_snn')
     parser.add_argument("--agent_output", type=str, default='results/rl_agent.pkl', help='Path to save RL agent Q-table')
+    parser.add_argument("--lr_scheduler", type=str, default="cosine", choices=["cosine","step","none"], help="LR scheduler type")
+    parser.add_argument("--quant_steps", type=int, default=5, help="Number of progressive quantization steps")
+    parser.add_argument("--teacher_model_path", type=str, default="results/standard_alexnet.pth", help="Path to FP32 teacher model for KD")
+    parser.add_argument("--kd_alpha", type=float, default=1.0, help="Alpha weight for CE in KD loss (use <1 to enable KD)")
+    parser.add_argument("--kd_temperature", type=float, default=1.0, help="Temperature for KD soft targets")
+    parser.add_argument("--rl_confidence_bins", type=int, default=10, help="Number of bins for RL confidence discretization")
     args = parser.parse_args()
+    # Log CLI args for reproducibility
+    import os, json
+    os.makedirs('results', exist_ok=True)
+    with open('results/experiment_args_train.json', 'w') as f:
+        json.dump(vars(args), f, indent=2)
     
     # Set device
     device = get_device()
@@ -446,6 +481,9 @@ def main():
     
     # Get data loaders
     train_loader, val_loader, _, _ = get_data_loaders(distributed=False, augment=True)
+    
+    # Update config with CLI arguments
+    config['mixup_alpha'] = args.mixup_alpha
     
     # Create model
     if args.model == "standard_alexnet":
@@ -509,9 +547,13 @@ def main():
         )
     elif args.model == 'branchy_quantized_snn':
         # Initialize RL agent if enabled
-        agent = QLearningAgent(n_exits=3) if args.use_rl else None
-        model = BranchyQuantizedSNN(num_classes=config["num_classes"]).to(device)
-        print("Created BranchyQuantizedSNN model")
+        agent = QLearningAgent(n_exits=3, n_confidence_bins=args.rl_confidence_bins) if args.use_rl else None
+        model = BranchyQuantizedSNN(num_classes=config["num_classes"], time_window=config["num_steps"], beta=config.get("beta", 0.95)).to(device)
+        # Automatically fuse BN layers for QAT if requested
+        if args.qat:
+            model.fuse_bn()
+            print("Fused Conv+BN layers for QAT.")
+        print(f"Created BranchyQuantizedSNN model with RL agent (bins={args.rl_confidence_bins})" if args.use_rl else "Created BranchyQuantizedSNN model")
         train_branchy_quantized_snn(
             model=model,
             train_loader=train_loader,
@@ -520,18 +562,9 @@ def main():
             lr=args.lr,
             num_epochs=args.epochs,
             save_path=args.output_model,
-            rl_agent=agent
+            rl_agent=agent,
+            agent_output=args.agent_output
         )
-        # Save RL agent and learned thresholds
-        if agent is not None:
-            os.makedirs(os.path.dirname(args.agent_output), exist_ok=True)
-            agent.save(args.agent_output)
-            thresholds = agent.get_confidence_thresholds()
-            model.confidence_thresholds = thresholds
-            print(f"Saved RL agent Q-table to {args.agent_output}")
-            print(f"Learned confidence thresholds: {thresholds}")
-    else:
-        raise ValueError(f"Unknown model: {args.model}")
 
 def recalibrate_thresholds(model, calib_loader, device, num_batches=None):
     """
@@ -565,51 +598,4 @@ def recalibrate_thresholds(model, calib_loader, device, num_batches=None):
     return model
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--model', type=str, required=True, choices=['standard_alexnet', 'branchy_alexnet', 'alexnet_qcfs', 'quantized_dynamic_snn', 'branchy_quantized_snn'])
-    parser.add_argument('--epochs', type=int, default=100)
-    parser.add_argument('--batch_size', type=int, default=128)
-    parser.add_argument('--lr', type=float, default=0.01)
-    parser.add_argument('--output_model', type=str, required=True)
-    parser.add_argument('--qat', action='store_true', help='Enable Quantization-Aware Training for branchy_quantized_snn')
-    parser.add_argument('--use_rl', action='store_true', help='Enable RL early-exit training for branchy_quantized_snn')
-    parser.add_argument('--agent_output', type=str, default='results/rl_agent.pkl', help='Path to save RL agent Q-table')
-    args = parser.parse_args()
-
-    device = get_device()
-    print(f"Using device: {device}")
-    num_classes = config['num_classes']
-    model = get_model(args.model, num_classes, time_window=config.get('num_steps', 25), beta=config.get('beta', 0.9))
-    model.to(device)  # Ensure model is always on the correct device
-    train_loader, val_loader, _, _ = get_data_loaders()
-
-    if args.model == 'branchy_quantized_snn':
-        # Initialize RL agent if enabled
-        agent = QLearningAgent(n_exits=3) if args.use_rl else None
-        train_branchy_quantized_snn(
-            model, train_loader, val_loader, device,
-            args.lr, num_epochs=args.epochs,
-            save_path=args.output_model, qat=args.qat, rl_agent=agent
-        )
-        # Save RL agent and learned thresholds
-        if agent is not None:
-            os.makedirs(os.path.dirname(args.agent_output), exist_ok=True)
-            agent.save(args.agent_output)
-            thresholds = agent.get_confidence_thresholds()
-            model.confidence_thresholds = thresholds
-            print(f"Saved RL agent Q-table to {args.agent_output}")
-            print(f"Learned confidence thresholds: {thresholds}")
-        # QAT training already handled threshold recalibration and INT8 conversion
-
-    elif args.model == 'branchy_alexnet':
-        # Train using BranchyAlexNet multi-exit logic
-        train_branchy_alexnet(
-            model=model,
-            train_loader=train_loader,
-            val_loader=val_loader,
-            device=device,
-            num_epochs=args.epochs,
-            save_path=args.output_model
-        )
-    else:
-        train_standard_alexnet(model, train_loader, val_loader, device, args.lr, num_epochs=args.epochs, save_path=args.output_model)
+    main()
