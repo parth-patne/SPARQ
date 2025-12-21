@@ -1,2 +1,0 @@
-model_name,weights,thresholds,num_steps,beta,encode_gain,accuracy,avg_time_per_sample
-snn_qcfs_eval,results/alexnet_qcfs.pth,Default,4,0.95,1.0,10.0,0.0001652003049850464

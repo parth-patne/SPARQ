@@ -1,2 +1,0 @@
-model_name,weights,thresholds,num_steps,accuracy,inference_time,energy,power,ac_ops,syops,spike_count,snn_mem_accesses,snn_theoretical_energy,projected_neuromorphic_energy,projected_inference_time
-snn_standard_alexnet,results/standard_alexnet.pth,99.9%,32,0.7701,0.0005639561414718628,1633.614,199.41850532628447,26063328,26063328,26063328,5547881728.0,0.8876845334751999,0.0011147890111999998,26.063328

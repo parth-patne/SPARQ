@@ -1,2 +1,0 @@
-model_name,device,accuracy,energy,inference_time,power,macs,ann_mem_accesses,ann_theoretical_energy,ac_ops,spike_count,snn_mem_accesses,fair_theoretical_energy_j,projected_neuromorphic_energy,exit_0_count,exit_1_count,exit_2_count
-branchy_quantized_snn_forced_exit1,cpu,0.0837,0.2716961,0.007817775,34.75363514554972,30082944,15728640,0.0025225989888,1434275,,16777216,0.0026843975882499998,3.4988707e-07,0,10000,0

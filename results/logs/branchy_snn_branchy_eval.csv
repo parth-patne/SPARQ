@@ -1,2 +1,0 @@
-model_name,snn_checkpoint,agent_path,num_steps,encode_gain,accuracy,inference_time,energy,power,exit1_rate,exit2_rate,exit3_rate,ac_ops,spike_count,memory_energy,theoretical_energy
-branchy_snn,results/branchy_snn.pth,results/q_agent.pth,35,1.0,7.69,0.0012896560668945313,0.0006572450273437501,0.5096281436696408,0.1998,0.3302,0.47,2384865,2384865,0.00065486016234375,0.0006572450273437501

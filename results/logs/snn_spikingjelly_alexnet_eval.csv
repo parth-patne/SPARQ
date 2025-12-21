@@ -1,2 +1,0 @@
-model_name,weights,thresholds,num_steps,accuracy,inference_time,energy,power,ac_ops,syops,spike_count,snn_mem_accesses,snn_theoretical_energy,fair_theoretical_energy_j,projected_neuromorphic_energy,projected_inference_time
-snn_spikingjelly_alexnet,results/standard_alexnet.pth,99.9%,4,0.2722,0.00020470166206359864,249.302,95.72623938286192,3556336,3556336,3556336,263026472.0,0,0,0,3.556336

@@ -1,2 +1,0 @@
-model_name,device,accuracy,energy,inference_time,power,macs,ann_mem_accesses,ann_theoretical_energy,ac_ops,spike_count,snn_mem_accesses,fair_theoretical_energy_j,projected_neuromorphic_energy,exit_0_count,exit_1_count,exit_2_count
-dynamic_alexnet,cuda,0.8614,0.0031089,6.298438110351563e-05,45.72962126795373,153424896,36163912.0,0.006491980441599999,,,,,0.0,6302,3698,0

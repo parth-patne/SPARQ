@@ -1,143 +1,227 @@
-# Dynamic AlexNet with Early Exits
+# SPARQ: Spiking Dynamic Early-Exit Networks for Energy-Efficient Edge AI
 
-This repository contains implementations of various AlexNet architectures with dynamic inference capabilities.
+[![Paper](https://img.shields.io/badge/Paper-SPARQ-blue.svg)](./SPARQ.pdf)
+[![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://python.org)
+[![PyTorch](https://img.shields.io/badge/PyTorch-1.13+-red.svg)](https://pytorch.org)
+[![SNNTorch](https://img.shields.io/badge/SNNTorch-0.6+-green.svg)](https://snntorch.readthedocs.io/)
 
-## Key Features
+Official implementation of **SPARQ: Spiking Dynamic Early-Exit Networks for Energy-Efficient Edge AI**.
 
-- Dynamic Inference with early exits
-- SNN Implementation for energy efficiency
-- Quantization support
-- Accurate energy modeling
+## Abstract
 
-## Usage
+Spiking neural networks (SNNs) offer inherent energy efficiency due to their event-driven computation model, making them promising for edge AI deployment. However, their practical adoption is limited by the computational overhead of deep architectures and the absence of input-adaptive control.
 
-See the documentation for details on training, evaluation, and visualization.
+SPARQ presents a unified framework that integrates:
+- **Spiking computation** using Leaky Integrate-and-Fire (LIF) neurons
+- **Quantization-aware training (QAT)** for INT8 inference
+- **Reinforcement learning-guided early exits** for adaptive inference
 
-## End-to-End Evaluation and Visualization Pipeline
+The resulting **Quantized Dynamic SNNs (QDSNNs)** consistently outperform conventional SNNs and QSNNs.
 
-### 1. Evaluate All Models and Collect Results
-Run the following commands to evaluate each model. This will generate CSV logs with all required metrics for plotting:
+## Key Results
 
-#### Standard AlexNet (ANN):
-```bash
-python evaluate.py --model standard_alexnet --model_path results/standard_alexnet.pth
+| Metric | Improvement |
+|--------|-------------|
+| Accuracy | Up to **3.3% higher** than baseline SNNs |
+| Energy | Up to **4x lower** consumption |
+| Operations | Over **90x fewer** operations |
+| AlexNet ops reduction | **742x** (200.52M MACs → 0.27M ACs) |
+
+### Performance Comparison (AlexNet on CIFAR-10)
+
+| Model | Accuracy | Operations | Energy |
+|-------|----------|------------|--------|
+| AlexNet (ANN) | 89.50% | 200.52M MACs | - |
+| SNN (T=32) | 77.01% | 26.06M ACs | 888.0 mJ |
+| QSNN (T=4) | 74.30% | 0.46M ACs | 2.82 mJ |
+| **QDSNN (Ours)** | **78.00%** | **0.27M ACs** | **2.68 mJ** |
+
+## Repository Structure
+
+```
+SPARQ/
+├── AlexNet/                 # AlexNet implementations (CIFAR-10)
+│   ├── models/              # Model architectures
+│   │   ├── alexnet.py           # Standard ANN
+│   │   ├── alexnet_snn.py       # SNN with LIF neurons
+│   │   ├── quantized_snn_alexnet.py  # Quantized SNN (INT8)
+│   │   ├── branchy_models.py    # Early-exit architecture
+│   │   ├── branchy_quantized_snn.py  # Full QDSNN
+│   │   └── rl_environment.py    # Q-learning agent
+│   ├── train.py             # Training scripts
+│   ├── evaluate.py          # Evaluation scripts
+│   └── visualize.py         # Visualization tools
+│
+├── LeNet-Clean/             # LeNet implementations (MNIST)
+│   ├── models/              # LeNet model variants
+│   ├── train.py
+│   └── evaluate.py
+│
+├── 5-layer-MLP/             # MLP implementations (MNIST)
+│   ├── models/              # MLP model variants
+│   ├── train.py
+│   └── evaluate.py
+│
+├── common_utils.py          # Shared utilities
+├── requirements.txt         # Python dependencies
+├── SPARQ.pdf               # Research paper
+└── README.md
 ```
 
-#### Dynamic AlexNet (Early-Exit):
-```bash
-python evaluate.py --model dynamic_alexnet --model_path results/branchy_alexnet.pth
-```
-
-#### Quantized Dynamic AlexNet (if applicable):
-```bash
-python evaluate.py --model branchy_quantized_snn --model_path results/quant_snn_qat.pth
-```
-
-#### SNN AlexNet:
-> **Note:** For SNN AlexNet, evaluation is performed using SpikingJelly with the script `snn_cifar10/convert_with_spikingjelly.py`.
+## Installation
 
 ```bash
-python snn_cifar10/convert_with_spikingjelly.py \
-    --ann_checkpoint results/standard_alexnet.pth \
-    --time_steps 200 \
-    --batch_size 128 \
-    --calib_batch_size 128 \
-    --mode '99.9%' \
-    --momentum 1.0
+# Clone the repository
+git clone https://github.com/yourusername/SPARQ.git
+cd SPARQ
+
+# Install dependencies
+pip install -r requirements.txt
 ```
 
-All results will be saved in `results/logs/` as individual CSV files for each model.
+### Requirements
 
-### 2. Generate Visualizations
-After all evaluations are complete and CSVs are present in `results/logs/`, generate the plots:
+- Python >= 3.8
+- PyTorch >= 1.13.0
+- SNNTorch >= 0.6.0
+- NumPy, Pandas, Matplotlib, Seaborn
+- tqdm, scikit-learn
+
+## Quick Start
+
+### 1. Train Standard ANN Baseline
+
+```bash
+cd AlexNet/
+python train.py --model standard --epochs 50
+```
+
+### 2. Train SNN with Surrogate Gradients
+
+```bash
+python train.py --model snn --epochs 30 --time-steps 4
+```
+
+### 3. Train Quantized SNN (QAT)
+
+```bash
+python train_quantized_snn_alexnet.py --epochs 25
+```
+
+### 4. Train QDSNN with RL-guided Early Exits
+
+```bash
+python train.py --model branchy_qsnn --epochs 30
+```
+
+### 5. Evaluate All Models
+
+```bash
+python evaluate.py
+```
+
+## Methodology
+
+SPARQ implements a four-stage pipeline:
+
+### Stage 1: ANN-to-SNN Conversion
+- Start with pre-trained FP32 ANN
+- Convert to SNN using LIF neuron model
+- Encode inputs as spike trains
+
+### Stage 2: Dynamic Early Exits
+- Insert lightweight exit branches at intermediate layers
+- Train Q-learning agent for exit policy
+- Reward function balances accuracy vs. computational cost
+
+### Stage 3: Quantization-Aware Training
+- Convert weights/activations to INT8
+- Use FBGEMM backend for x86 inference
+- MinMax observers for per-layer scaling
+
+### Stage 4: RL Policy Optimization
+- State: exit location + prediction confidence
+- Actions: exit now or continue
+- Q-learning with ε-greedy exploration
+
+## Model Variants
+
+| Variant | Description |
+|---------|-------------|
+| `AlexNet` | Standard ANN baseline |
+| `AlexNetSNN` | SNN with LIF neurons (surrogate gradients) |
+| `QuantizedSNNAlexNet` | INT8 quantized SNN |
+| `BranchyAlexNet` | ANN with early exits |
+| `BranchyQuantizedSNNAlexNet` | Full QDSNN (quantized + dynamic exits) |
+
+## Energy Modeling
+
+Energy consumption is modeled as:
+
+**For ANNs:**
+```
+E_ANN = N_MAC × E_MAC + M_mem × E_mem
+```
+
+**For SNNs:**
+```
+E_SNN = N_AC × E_AC + M_SNN × E_mem
+```
+
+Where:
+- E_MAC = 4.6 × 10⁻¹² J (32-bit MAC)
+- E_AC = 0.03 × 10⁻¹² J (8-bit AC)
+- E_mem = 80 × 10⁻¹² J/byte
+
+## Visualization
+
+Generate analysis plots:
+
 ```bash
 python visualize.py
 ```
 
-This will create operation count and inference time plots using the collected data.
+Outputs:
+- Energy vs. Accuracy scatter plots
+- Operation count comparisons
+- Exit distribution analysis
+- Power consumption breakdown
 
-### 3. Troubleshooting
-- If a bar is missing in the plot for a model, check its CSV in `results/logs/` and ensure all relevant fields (e.g., `macs` for ANN, `ac_ops` for SNN) are present and nonzero.
-- Re-run the evaluation script for the affected model if any metric is missing.
-- For best results, ensure all evaluations are run on the same hardware (ideally GPU).
+## Citation
 
----
+If you use this code in your research, please cite:
 
-## How to Run: Standard AlexNet, Dynamic AlexNet, and AlexNet SNN
-
-### 1. Standard AlexNet (Vanilla)
-Train and evaluate the classic AlexNet on CIFAR-10:
-```bash
-# Train standard AlexNet
-python train.py --model standard_alexnet --epochs 100 --batch_size 128 --lr 0.01 --output_model results/standard_alexnet.pth
-
-# Evaluate standard AlexNet
-python evaluate.py --model standard_alexnet --model_path results/standard_alexnet.pth
+```bibtex
+@inproceedings{sparq2025,
+  title={SPARQ: Spiking Dynamic Early-Exit Networks for Energy-Efficient Edge AI},
+  author={Patne, Parth and Taheri, Mahdi and Mahani, Ali and Jenihhin, Maksim and Mahani, Reza and Herglotz, Christian},
+  booktitle={Proceedings},
+  year={2025}
+}
 ```
 
----
+## Authors
 
-### 2. Dynamic AlexNet (Branchy/Early-Exit)
-Train and evaluate AlexNet with early exits (dynamic inference):
-```bash
-# Train dynamic/branchy AlexNet
-python train.py --model branchy_alexnet --epochs 100 --batch_size 128 --lr 0.01 --output_model results/branchy_alexnet.pth
+- **Parth Patne** - Brandenburg Technical University, Cottbus, Germany
+- **Mahdi Taheri** - Brandenburg Technical University & Tallinn University of Technology
+- **Ali Mahani** - Shahid Bahonar University of Kerman & York University
+- **Maksim Jenihhin** - Tallinn University of Technology, Estonia
+- **Reza Mahani** - Ferdinand-Braun-Institut, Germany
+- **Christian Herglotz** - Brandenburg Technical University, Cottbus, Germany
 
-# Evaluate dynamic AlexNet (early-exit)
-python evaluate.py --model dynamic_alexnet --model_path results/branchy_alexnet.pth
-```
-- To use RL agent for early exits, add `--agent_path results/q_agent.pth` if you have a trained agent.
+## Acknowledgements
 
----
+This work was supported by:
+- Estonian Research Council grant PUT PRG1467 "CRASHLESS"
+- EU Grant Project 101160182 "TAICHIP"
+- Deutsche Forschungsgemeinschaft (DFG) - Project-ID "458578717"
 
-### 3. AlexNet SNN (Spiking Neural Network)
-Convert a trained ANN to SNN and evaluate using SpikingJelly:
-```bash
-# 1. Train standard AlexNet (or QCFS-ANN)
-python train.py --model standard_alexnet --epochs 100 --batch_size 128 --lr 0.01 --output_model results/standard_alexnet.pth
+## License
 
-# 2. Convert and evaluate SNN using SpikingJelly
-python snn_cifar10/convert_with_spikingjelly.py \
-    --ann_checkpoint results/standard_alexnet.pth \
-    --time_steps 200 \
-    --batch_size 128 \
-    --calib_batch_size 128 \
-    --mode '99.9%' \
-    --momentum 1.0
-```
-> This script will convert the trained ANN to an SNN using SpikingJelly, calibrate thresholds, and evaluate the SNN. Results (including fair-comparison metrics) are saved to `results/logs/snn_standard_alexnet_eval.csv`.
+This project is released for academic and research purposes.
 
----
+## References
 
-### 4. General Notes
-- All scripts have `--help` for more options (e.g., `python train.py --help`).
-- Output models and logs are saved in the `results/` directory.
-- For quantized/dynamic SNNs, see the README’s full pipeline or ask for specific instructions.
-
----
-Run end-to-end from ANN training through SNN conversion and quantization:
-```bash
-# 1. Train QCFS-ANN (AlexNet with QCFS activations)
-python train.py --model qcfs_ann --output results/qcfs_ann.pth --lr ${config["qat_learning_rate"]} --num_epochs ${config["qat_num_epochs"]}
-
-# 2. Calibrate thresholds for SNN from QCFS lambdas
-python calibrate_thresholds.py \
-    --qcfs_model results/qcfs_ann.pth \
-    --output results/snn_thresholds.pth
-
-# 3. Convert QCFS-ANN to Quantized Dynamic SNN
-python convert_snn.py \
-    --ann results/qcfs_ann.pth \
-    --output results/quant_snn.pth \
-    --time_steps ${config["num_steps"]} \
-    --beta ${config["beta"]}
-
-# 4. Prepare and fine-tune with QAT
-python quantize_qat.py \
-    --snn_checkpoint results/quant_snn.pth \
-    --output_path results/quant_snn_qat.pth \
-    --num_epochs ${config["qat_num_epochs"]} \
-    --lr ${config["qat_learning_rate"]}
-
-# 5. Run unit test for forward pass and exit logic
-python test_quantized_dynamic_snn.py
+- [SNNTorch](https://github.com/jeshraghian/snntorch) - Spiking neural network library
+- [PyTorch Quantization](https://pytorch.org/docs/stable/quantization.html) - Neural network quantization
+- Horowitz, M. (2014). Computing's energy problem. IEEE ISSCC.
